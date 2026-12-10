@@ -50,14 +50,21 @@ def run(wdir, command, script, np, do_pause, extra_args=''):
 				f.write(' & pause')
 			else:
 				f.write('\n')
+		# full paths taken before the chdir, which would change what a relative wdir means
+		runner_path = os.path.abspath(fname)
+		monitor_name = '{}.bat'.format(monitor_base_name)
+		monitor_path = os.path.abspath(os.path.join(wdir, monitor_name))
 		current_wdir = os.getcwd()
 		try:
 			os.chdir(wdir)
-			subprocess.Popen(runner_name)
+			# By full path, not by name: Windows looks for a bare name in the current
+			# directory only while NoDefaultCurrentDirectoryInExePath is unset, and with
+			# it set the launch failed with nothing shown and no solver started. The
+			# chdir stays: the runner's script path is relative to wdir.
+			subprocess.Popen(runner_path)
 			# launch monitor
-			monitor_name = '{}.bat'.format(monitor_base_name)
-			if monitor_name in getfiles(wdir):
-				subprocess.Popen(monitor_name, creationflags=0x08000000)
+			if os.path.isfile(monitor_path):
+				subprocess.Popen(monitor_path, creationflags=0x08000000)
 		finally:
 			os.chdir(current_wdir)
 	
