@@ -110,7 +110,12 @@ def _saved_theme():
 
 
 def theme_name():
-    """'dark' or 'light': what STKO told us, else what it saved, else light."""
+    """'dark' or 'light': what STKO told us, else what it saved, else light.
+
+    STKO Pro writes its default (dark) the first time it reads the key, so
+    "else light" is only reached where Pro never ran: the standard flavour,
+    which has no dark theme.
+    """
     global _resolved_theme
     if _resolved_theme is None:
         value = (os.environ.get("STKO_THEME") or "").strip().lower()
