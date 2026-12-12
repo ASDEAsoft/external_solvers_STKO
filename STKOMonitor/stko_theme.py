@@ -536,9 +536,11 @@ def apply_theme(app):
     try:
         # The window frame (title bar) is the system's, not the style's: on
         # macOS it follows the SYSTEM appearance, so a dark monitor got a light
-        # title bar on a Mac in light mode (STKO itself forces its own in
-        # StkoMacAppearance.mm). Qt >= 6.8 lets the app ask for one; first,
+        # title bar on a Mac in light mode. Qt >= 6.8 lets the app ask for one
+        # (on Windows: DWM's dark title bar, light or dark only), the same call
+        # STKO makes in StkoTheme::applyPalette, so the two frames match. First,
         # because the scheme also picks Qt's default palette, replaced below.
+        # Below 6.8 there is no call: the frame stays the system's.
         hints = app.styleHints()
         if hasattr(hints, "setColorScheme"):
             hints.setColorScheme(Qt.ColorScheme.Dark if is_dark() else Qt.ColorScheme.Light)
