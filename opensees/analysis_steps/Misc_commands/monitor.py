@@ -609,8 +609,13 @@ def initializeMonitor(pinfo):
 	
 	# write tcl command to run the monitor
 	if sys.platform == 'win32':
-		with open('{}/LaunchSTKOMonitor.bat'.format(pinfo.out_dir), 'w+', encoding='utf-8') as fmon:
-			fmon.write('.\\STKOMonitor\\STKOMonitor.bat')
+		# the Python, PySide and Qt of THIS STKO baked in (see stko_child_python):
+		# STKO_INSTALL_DIR, which the generic STKOMonitor.bat reads, names the STKO
+		# installed last, and a develop build has no python.exe of its own
+		from stko_child_python import write_windows_launcher
+		write_windows_launcher(
+			'{}/LaunchSTKOMonitor.bat'.format(pinfo.out_dir),
+			'STKOMonitor', 'STKOMonitorMain.py', 'STKOMonitor.bat')
 	elif sys.platform == 'linux' or sys.platform == 'darwin':
 		launcher_name = '{}/LaunchSTKOMonitor.sh'.format(pinfo.out_dir)
 		launcher_body = './STKOMonitor/STKOMonitor.sh'

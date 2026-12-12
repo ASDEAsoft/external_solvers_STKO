@@ -1,12 +1,13 @@
 echo off
 
-REM try to use python in STKO, otherwise try installed python
-if "%STKO_INSTALL_DIR%" == "" (
-	echo "Running STKO Monitor with system Python..."
-	set PYEXE=python
-) else (
-	echo "Running STKO Monitor with STKO Python..."
-	set PYEXE="%STKO_INSTALL_DIR%\python.exe"
+REM Generic fallback: the LaunchSTKOMonitor.bat STKO writes next to a run starts
+REM the monitor with that STKO's own Python and calls this file only when that
+REM Python is not on this machine. Use the Python of the installed STKO when
+REM there is one, otherwise the system Python.
+set PYEXE=python
+if defined STKO_INSTALL_DIR (
+	if exist "%STKO_INSTALL_DIR%\python.exe" set PYEXE="%STKO_INSTALL_DIR%\python.exe"
 )
+echo "Running STKO Monitor with %PYEXE%..."
 
 %PYEXE% "%~dp0\STKOMonitorMain.py"

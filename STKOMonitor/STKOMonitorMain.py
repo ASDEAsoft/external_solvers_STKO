@@ -29,17 +29,31 @@ os.environ.setdefault('PYSIDE_DISABLE_INTERNAL_QT_CONF', '1')
 # add current direcotry
 sys.path.insert(0, os.path.dirname(__file__))
 
-# add STKO directories if we run it via STKO python
-if 'STKO_INSTALL_DIR' in os.environ:
+# Find STKO's packages (PySide6, matplotlib, ...) and the Qt DLLs they load.
+# STKO_CHILD_* are set by the launcher STKO writes next to the run
+# (external_solvers/stko_child_python.py) and name the very STKO that wrote it.
+# STKO_INSTALL_DIR is the machine-wide fallback of older launchers and of a
+# manual start: it names the STKO installed last, which may not be this one.
+_dll_handles = []
+def _add_dll_dirs(dirs):
+	for d in dirs:
+		if not d or not os.path.isdir(d):
+			continue
+		# Python >= 3.8 does not search PATH for the dependencies of an
+		# extension module: only add_dll_directory makes them visible
+		if hasattr(os, 'add_dll_directory'):
+			try:
+				_dll_handles.append(os.add_dll_directory(d))
+			except OSError:
+				pass
+		os.environ['PATH'] = '{}{}{}'.format(d, os.pathsep, os.environ.get('PATH', ''))
+
+if os.environ.get('STKO_CHILD_PACKAGES'):
+	sys.path.insert(0, os.environ['STKO_CHILD_PACKAGES'])
+	_add_dll_dirs(os.environ.get('STKO_CHILD_DLL_DIRS', '').split(os.pathsep))
+elif 'STKO_INSTALL_DIR' in os.environ:
 	stko_dir = os.environ['STKO_INSTALL_DIR']
-	# to find extra packages as pyside6, matplotlib, etc...
 	sys.path.insert(0, '{}/python_packages'.format(stko_dir))
-	# to find Qt DLLs...
-	path_name = 'PATH' # NOTE: valid on windows only! make it cross plat.
-	path = ''
-	if path_name in os.environ:
-		path = os.environ[path_name]
-	path = '{}{}{}'.format(stko_dir, os.pathsep, path)
-	os.environ[path_name] = path
+	_add_dll_dirs([stko_dir])
 
 run()
