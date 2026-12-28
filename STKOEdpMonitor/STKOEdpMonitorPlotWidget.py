@@ -34,7 +34,9 @@ from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as Navigation
 from matplotlib.figure import Figure
 import matplotlib.pyplot as plt
 
-from nlth_edp_aggregate import aggregate, read_edp_records, load_manifest
+from nlth_edp_aggregate import (
+    aggregate, read_edp_records, load_manifest, read_run_status,
+    solver_log_outcome, classify_run)
 from edp_realtime import RealtimeState
 from stko_theme import apply_mpl_theme, curve_lightness, plot_colors
 
@@ -47,6 +49,17 @@ _PARAMS = {
 }
 
 # stable-ish colors keyed by record id, so a record keeps its color as it grows.
+def _im_label(agg, what=""):
+    """Axis label of the intensity measure: Sa(T1) in g when the suite was
+    scaled to it (B5), else the bare scale factor of the levels."""
+    if (agg or {}).get("im_type") == "sa_t1":
+        t1 = agg.get("T1")
+        if isinstance(t1, (int, float)):
+            return "{}Sa(T1 = {:.3g} s) [g]".format(what, t1)
+        return "{}Sa(T1) [g]".format(what)
+    return "Intensity measure ({}IM)".format(what)
+
+
 def _record_color(rid, lightness=None, sat=0.65):
     if rid is None:
         rid = -1
@@ -171,6 +184,9 @@ class STKOEdpMonitorPlotWidget(QMainWindow):
         self.frag_canvas = _Canvas(self)
         frag_dock = self._make_plot_dock("Collapse fragility", self.frag_canvas)
 
+        self.profile_canvas = _Canvas(self)
+        profile_dock = self._make_plot_dock("Storey profile", self.profile_canvas)
+
         self.table = QTableWidget(0, 0)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -186,7 +202,7 @@ class STKOEdpMonitorPlotWidget(QMainWindow):
         # movable + floatable but NOT closable — there is no menu to bring a
         # closed panel back, so keep all three always present.
         feats = QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable
-        for d in (curves_dock, frag_dock, levels_dock):
+        for d in (curves_dock, frag_dock, profile_dock, levels_dock):
             d.setFeatures(feats)
 
         # one nested dock tree: IDA (top) + Fragility (bottom) stacked in a
@@ -203,6 +219,9 @@ class STKOEdpMonitorPlotWidget(QMainWindow):
         self.splitDockWidget(curves_dock, frag_dock, Qt.Vertical)
         self.resizeDocks([curves_dock, frag_dock], [1, 1], Qt.Vertical)
         self.resizeDocks([curves_dock, levels_dock], [40, 60], Qt.Horizontal)
+        # the storey profile shares the fragility's cell, as a tab
+        self.tabifyDockWidget(frag_dock, profile_dock)
+        frag_dock.raise_()
 
         # --- reactions ----------------------------------------------------- #
         self.edp_combo.currentIndexChanged.connect(self._refresh_views)
@@ -271,7 +290,8 @@ class STKOEdpMonitorPlotWidget(QMainWindow):
             self.progress.setFormat("waiting")
             return
         records = read_edp_records(self._dir)
-        self._snap = self._state.update(records, manifest)
+        self._snap = self._state.update(records, manifest,
+                                        self._run_states(records, manifest))
 
         # discover EDP names from finished + live records
         names = set()
@@ -284,6 +304,27 @@ class STKOEdpMonitorPlotWidget(QMainWindow):
 
         self._refresh_views()
 
+    def _run_states(self, records, manifest):
+        """``{subdir: state}`` of the runs whose chain writes a
+        run_status.json. The log of an ENDED run is read once: its outcome no
+        longer changes."""
+        cache = self.__dict__.setdefault("_log_outcome", {})
+        out = {}
+        for sub in manifest:
+            run_dir = os.path.join(self._dir, sub)
+            status = read_run_status(run_dir)
+            if status is None:
+                continue
+            log = ""
+            if status.get("state") == "ended":
+                if sub not in cache:
+                    cache[sub] = solver_log_outcome(run_dir)
+                log = cache[sub]
+            else:
+                cache.pop(sub, None)       # re-run: read it again when it ends
+            out[sub] = classify_run(records.get(sub), status, log)
+        return out
+
     def _refresh_views(self):
         snap = getattr(self, "_snap", None)
         if snap is None:
@@ -291,18 +332,24 @@ class STKOEdpMonitorPlotWidget(QMainWindow):
         edp = self._selected_edp()
         drift = self._collapse_drift()
         agg = aggregate(snap["finished_records"], snap["finished_manifest"],
-                        edp=edp, collapse_drift=drift)
+                        edp=edp, collapse_drift=drift,
+                        states=snap.get("finished_states") or None)
         self._last_agg = agg
         method = self._method(agg, snap)
 
         c = snap["counts"]
         n_col = sum(l["n_collapsed"] for l in agg["levels"])
-        done = c["done_ok"] + c["done_collapse"]
+        done = c["done_ok"] + c["done_collapse"] + c.get("aborted", 0)
+        extra = ""
+        if c.get("stalled"):
+            extra += " ({} not moving)".format(c["stalled"])
+        if c.get("aborted"):
+            extra += " | aborted {} (not counted, see solver.log)".format(c["aborted"])
         self.status.setText(
-            "{}  |  EDP {}  |  done {} (+{} collapsed) | running {} | pending {} "
+            "{}  |  EDP {}  |  done {} (+{} collapsed) | running {}{} | pending {} "
             "| total {}".format(
                 method.upper(), edp, done, n_col,
-                c["live"], c["pending"], c["total"]))
+                c["live"] + c.get("stalled", 0), extra, c["pending"], c["total"]))
 
         # smooth suite progress: finished runs + the running ones' own progress
         total = c["total"]
@@ -313,6 +360,7 @@ class STKOEdpMonitorPlotWidget(QMainWindow):
 
         self._draw_curves(agg, snap, edp, method)
         self._draw_fragility(agg, method)
+        self._draw_profile(agg, edp)
         self._fill_table(agg, edp)
 
     @staticmethod
@@ -337,7 +385,7 @@ class STKOEdpMonitorPlotWidget(QMainWindow):
 
         if method == "ida":
             ax.set_xlabel(edp)
-            ax.set_ylabel("Intensity measure (IM)")
+            ax.set_ylabel(_im_label(agg))
             ax.set_title("IDA curves — {}".format(edp))
             if show_rec and agg["curves"]:
                 for cur in agg["curves"]:
@@ -360,7 +408,7 @@ class STKOEdpMonitorPlotWidget(QMainWindow):
 
         elif method == "msa":
             ax.set_xlabel(edp)
-            ax.set_ylabel("Intensity measure (stripe IM)")
+            ax.set_ylabel(_im_label(agg, "stripe "))
             ax.set_title("MSA stripes — {}".format(edp))
             for lv in agg["levels"]:
                 st = lv["edp_stats"].get(edp)
@@ -461,7 +509,7 @@ class STKOEdpMonitorPlotWidget(QMainWindow):
         cv = self.frag_canvas
         cv.clear()
         ax = cv.ax
-        ax.set_xlabel("Intensity measure (IM)")
+        ax.set_xlabel(_im_label(agg))
         ax.set_ylabel("P(collapse)")
         ax.set_ylim(-0.02, 1.02)
 
@@ -492,6 +540,62 @@ class STKOEdpMonitorPlotWidget(QMainWindow):
                     break
             ax.set_title("Fragility — {}".format(msg))
         ax.legend(loc="best")
+        cv.draw()
+
+    # ------------------------------------------------------------------ #
+    # storey profile
+    # ------------------------------------------------------------------ #
+    _PROFILE_EDPS = ("IDR", "RIDR", "PFA", "PFA_g", "PFV")
+
+    def _draw_profile(self, agg, edp):
+        """Median (and 16-84 % band) of a floor_story EDP against elevation,
+        one line per IM level and direction, over the non-collapsed runs. The
+        EDP is the one chosen in the toolbar when it has a profile, else IDR."""
+        cv = self.profile_canvas
+        cv.clear()
+        ax = cv.ax
+        base = edp.rsplit(":", 1)[-1]
+        key = base if base in self._PROFILE_EDPS else "IDR"
+        drift = key in ("IDR", "RIDR")
+        unit = (agg.get("units") or {}).get(key.replace("_g", ""), "")
+        xl = key + (" [g]" if key == "PFA_g" else
+                    " [{}]".format(unit) if unit and unit != "1" else "")
+        ax.set_xlabel(xl)
+        ax.set_ylabel("Elevation")
+        levels = [lv for lv in agg.get("levels", []) if lv.get("profile_stats")]
+        n = len(levels)
+        drawn = 0
+        for i, lv in enumerate(levels):
+            # the dark end of viridis vanishes on the dark plot theme: start at
+            # 0.35, and a single level takes the middle of the range
+            t = 0.65 if n == 1 else 0.35 + 0.6 * i / (n - 1)
+            col = matplotlib.colormaps["viridis"](t)
+            for _obs, dirs in sorted(lv["profile_stats"].items()):
+                for d, body in sorted(dirs.items()):
+                    st = body.get(key)
+                    zs = body.get("z_storey" if drift else "z")
+                    if not isinstance(st, list) or not isinstance(zs, list):
+                        continue
+                    pts = [(z, s) for z, s in zip(zs, st) if s is not None]
+                    if not pts:
+                        continue
+                    z = [p[0] for p in pts]
+                    med = [p[1]["median"] for p in pts]
+                    ax.fill_betweenx(z, [p[1]["p16"] for p in pts],
+                                     [p[1]["p84"] for p in pts],
+                                     color=col, alpha=0.15, lw=0)
+                    ls = {"X": "-", "Y": "--", "H": ":"}.get(d, "-")
+                    ax.plot(med, z, ls, marker="o", ms=3, color=col, lw=1.5,
+                            label="IM {:g}{} {}".format(
+                                lv["im"], " g" if agg.get("im_unit") == "g" else "", d))
+                    drawn += 1
+        if drawn:
+            ax.set_title("{} profile — median, 16-84 %, non-collapsed runs"
+                         .format(key))
+            ax.legend(loc="best")
+        else:
+            ax.set_title("No storey profile yet (floor-story observers write "
+                         "one from schema 2)")
         cv.draw()
 
     # ------------------------------------------------------------------ #
